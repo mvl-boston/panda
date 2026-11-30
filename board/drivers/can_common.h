@@ -160,10 +160,14 @@ bool can_check_checksum(CANPacket_t *packet) {
 
 #define HONDA_PT_STEER_BYPASS_PARAM 256U
 #define HONDA_PT_STEER_BYPASS_TIMEOUT_US 25000U
+#define HONDA_PT_STEER_BYPASS_DELAY_US 5000U
 
 static CANPacket_t honda_pt_steer_buf;
 static uint32_t honda_pt_steer_ts = 0U;
 static bool honda_pt_steer_pending = false;
+static uint32_t honda_pt_steer_fire_ts = 0U;
+static uint8_t honda_pt_steer_radar_cnt = 0U;
+static bool honda_pt_steer_armed = false;
 
 static bool honda_pt_steer_bypass_enabled(void) {
   return (current_safety_mode == SAFETY_HONDA_BOSCH) &&
@@ -171,27 +175,39 @@ static bool honda_pt_steer_bypass_enabled(void) {
 }
 
 static void honda_pt_steer_bypass_rx(const CANPacket_t *to_push) {
-  if (honda_pt_steer_bypass_enabled() &&
-      (to_push->bus == 1U) && (to_push->addr == 0xE4U) && (GET_LEN(to_push) == 5U)) {
+  if (!honda_pt_steer_bypass_enabled()) {
+    return;
+  }
+  uint32_t now = microsecond_timer_get();
+  if ((to_push->bus == 1U) && (to_push->addr == 0xE4U) && (GET_LEN(to_push) == 5U)) {
     if (honda_pt_steer_pending) {
-      uint32_t age_us = microsecond_timer_get() - honda_pt_steer_ts;
-      if ((controls_allowed || controls_allowed_lateral) && (age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US)) {
-        CANPacket_t out = honda_pt_steer_buf;
-        uint8_t next_cnt = (((to_push->data[4] >> 4U) & 0x3U) + 1U) & 0x3U;
-        out.data[4] = (uint8_t)(next_cnt << 4U);
-        // Recompute 4-bit Honda checksum for 0xE4 (len 5)
-        uint8_t sum = 0xEU + 0x4U;
-        for (uint32_t j = 0U; j < 5U; j++) {
-          uint8_t b = out.data[j];
-          sum += (uint8_t)(b & 0xFU) + (uint8_t)(b >> 4U);
-        }
-        out.data[4] |= (uint8_t)((8U - sum) & 0xFU);
-        can_set_checksum(&out);
-        tx_buffer_overflow += can_push(can_queues[1], &out) ? 0U : 1U;
-        process_can(CAN_NUM_FROM_BUS_NUM(1));
-      } else {
-        honda_pt_steer_pending = false;
+      honda_pt_steer_radar_cnt = (to_push->data[4] >> 4U) & 0x3U;
+      honda_pt_steer_fire_ts = now + HONDA_PT_STEER_BYPASS_DELAY_US;
+      honda_pt_steer_armed = true;
+    } else {
+      honda_pt_steer_armed = false;
+    }
+  }
+  if (honda_pt_steer_armed && ((int32_t)(now - honda_pt_steer_fire_ts) >= 0)) {
+    honda_pt_steer_armed = false;
+    uint32_t age_us = now - honda_pt_steer_ts;
+    if (honda_pt_steer_pending && (controls_allowed || controls_allowed_lateral) &&
+        (age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US)) {
+      CANPacket_t out = honda_pt_steer_buf;
+      uint8_t next_cnt = (honda_pt_steer_radar_cnt + 1U) & 0x3U;
+      out.data[4] = (uint8_t)(next_cnt << 4U);
+      // Recompute 4-bit Honda checksum for 0xE4 (len 5)
+      uint8_t sum = 0xEU + 0x4U;
+      for (uint32_t j = 0U; j < 5U; j++) {
+        uint8_t b = out.data[j];
+        sum += (uint8_t)(b & 0xFU) + (uint8_t)(b >> 4U);
       }
+      out.data[4] |= (uint8_t)((8U - sum) & 0xFU);
+      can_set_checksum(&out);
+      tx_buffer_overflow += can_push(can_queues[1], &out) ? 0U : 1U;
+      process_can(CAN_NUM_FROM_BUS_NUM(1));
+    } else {
+      honda_pt_steer_pending = false;
     }
   }
 }
@@ -207,6 +223,7 @@ void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook) {
         honda_pt_steer_pending = true;
       } else {
         honda_pt_steer_pending = false;
+        honda_pt_steer_armed = false;
       }
       EXIT_CRITICAL();
       return;

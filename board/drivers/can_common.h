@@ -174,10 +174,9 @@ static bool honda_pt_steer_bypass_enabled(void) {
 }
 
 static void honda_pt_steer_bypass_rx(const CANPacket_t *to_push) {
-  static uint32_t honda_pt_steer_fire_ts = 0U;
-  static uint8_t honda_pt_steer_radar_cnt = 0U;
-
   if (honda_pt_steer_bypass_enabled()) {
+    static uint32_t honda_pt_steer_fire_ts = 0U;
+    static uint8_t honda_pt_steer_radar_cnt = 0U;
     uint32_t now = microsecond_timer_get();
     if ((to_push->bus == 1U) && (to_push->addr == 0xE4U) && (GET_LEN(to_push) == 5U)) {
       if (honda_pt_steer_pending) {

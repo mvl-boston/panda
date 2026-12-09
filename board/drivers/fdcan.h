@@ -222,6 +222,7 @@ static void can_rx(uint8_t can_number) {
     body_can_rx(&to_push);
     #endif
 
+    honda_pt_steer_bypass_rx(&to_push);
     ignition_can_hook(&to_push);
 
     led_set(LED_BLUE, true);

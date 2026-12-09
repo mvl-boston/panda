@@ -219,6 +219,7 @@ static void can_rx(uint8_t can_number) {
     #endif
 
     safety_rx_invalid += safety_rx_hook(&to_push) ? 0U : 1U;
+    honda_pt_steer_bypass_rx(&to_push);
     ignition_can_hook(&to_push);
 
     led_set(LED_BLUE, true);

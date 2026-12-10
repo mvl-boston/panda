@@ -160,6 +160,8 @@ bool can_check_checksum(CANPacket_t *packet) {
 }
 
 #define HONDA_PT_STEER_BYPASS_PARAM 256U
+// ACURA_TLX_2G: stamp our bus-1 frame with the radar's own counter (offset 0) instead of radar+1
+#define HONDA_PT_STEER_BYPASS_SAME_COUNTER_PARAM 512U
 #define HONDA_PT_STEER_BYPASS_TIMEOUT_US 25000U
 #define HONDA_PT_STEER_BYPASS_DELAY_US 5000U
 
@@ -193,7 +195,10 @@ static void honda_pt_steer_bypass_rx(const CANPacket_t *to_push) {
       if (honda_pt_steer_pending && (safety.controls_allowed || safety.controls_allowed_lateral) &&
           (age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US)) {
         CANPacket_t out = honda_pt_steer_buf;
-        uint8_t next_cnt = (honda_pt_steer_radar_cnt + 1U) & 0x3U;
+        // Most BOSCH_ALT_RADAR cars want the counter the radar is about to use (radar+1); the TLX 2G EPS
+        // only accepts our frame when it carries the radar's own counter (offset 0).
+        uint8_t cnt_offset = ((safety_setup.current_safety_param & HONDA_PT_STEER_BYPASS_SAME_COUNTER_PARAM) != 0U) ? 0U : 1U;
+        uint8_t next_cnt = (honda_pt_steer_radar_cnt + cnt_offset) & 0x3U;
         out.data[4] = (uint8_t)(next_cnt << 4U);
         // Recompute 4-bit Honda checksum for 0xE4 (len 5)
         uint8_t sum = 0xEU + 0x4U;

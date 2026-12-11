@@ -160,8 +160,8 @@ bool can_check_checksum(CANPacket_t *packet) {
 }
 
 #define HONDA_PT_STEER_BYPASS_PARAM 256U
-// ACURA_TLX_2G: stamp our bus-1 frame with the radar's own counter (offset 0) instead of radar+1
-#define HONDA_PT_STEER_BYPASS_SAME_COUNTER_PARAM 512U
+// ACURA_TLX_2G (BOSCH_PT_STEER_BYPASS_IMMEDIATE_TX): TX bus-1 0xE4 immediately on new radar counter
+#define HONDA_PT_STEER_BYPASS_IMMEDIATE_TX_PARAM 512U
 #define HONDA_PT_STEER_BYPASS_TIMEOUT_US 25000U
 #define HONDA_PT_STEER_BYPASS_DELAY_US 5000U
 
@@ -169,36 +169,65 @@ static CANPacket_t honda_pt_steer_buf;
 static uint32_t honda_pt_steer_ts = 0U;
 static bool honda_pt_steer_pending = false;
 static bool honda_pt_steer_armed = false;
+static uint8_t honda_pt_steer_obs_cnt = 0xFFU;
 
 static bool honda_pt_steer_bypass_enabled(void) {
   return (safety_setup.current_safety_mode == SAFETY_HONDA_BOSCH) &&
          ((safety_setup.current_safety_param & HONDA_PT_STEER_BYPASS_PARAM) != 0U);
 }
 
+static void honda_pt_steer_bypass_send_pt(uint8_t radar_cnt) {
+  CANPacket_t out = honda_pt_steer_buf;
+  uint8_t next_cnt = (uint8_t)((radar_cnt + 1U) & 0x3U);
+  out.data[4] = (uint8_t)((out.data[4] & 0xC0U) | (next_cnt << 4U));
+  // Recompute 4-bit Honda checksum for 0xE4 (len 5)
+  uint8_t sum = 0xEU + 0x4U;
+  for (uint32_t j = 0U; j < 5U; j++) {
+    uint8_t b = out.data[j];
+    sum += (uint8_t)(b & 0xFU) + (uint8_t)(b >> 4U);
+  }
+  out.data[4] |= (uint8_t)((8U - sum) & 0xFU);
+  can_set_checksum(&out);
+  tx_buffer_overflow += can_push(can_queues[1], &out) ? 0U : 1U;
+  process_can(CAN_NUM_FROM_BUS_NUM(1));
+  honda_pt_steer_pending = false;
+}
+
 static void honda_pt_steer_bypass_rx(const CANPacket_t *to_push) {
   if (honda_pt_steer_bypass_enabled()) {
     static uint32_t honda_pt_steer_fire_ts = 0U;
     static uint8_t honda_pt_steer_radar_cnt = 0U;
+    bool immediate = (safety_setup.current_safety_param & HONDA_PT_STEER_BYPASS_IMMEDIATE_TX_PARAM) != 0U;
     uint32_t now = microsecond_timer_get();
     if ((to_push->bus == 1U) && (to_push->addr == 0xE4U) && (GET_LEN(to_push) == 5U)) {
-      if (honda_pt_steer_pending) {
-        honda_pt_steer_radar_cnt = (to_push->data[4] >> 4U) & 0x3U;
+      uint8_t radar_cnt = (to_push->data[4] >> 4U) & 0x3U;
+      if (immediate) {
+        honda_pt_steer_armed = false;
+        if (honda_pt_steer_pending) {
+          uint32_t age_us = get_ts_elapsed(now, honda_pt_steer_ts);
+          if ((safety.controls_allowed || safety.controls_allowed_lateral) &&
+              (age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US) && (radar_cnt != honda_pt_steer_obs_cnt)) {
+            honda_pt_steer_obs_cnt = radar_cnt;
+            honda_pt_steer_bypass_send_pt(radar_cnt);
+          } else if (age_us >= HONDA_PT_STEER_BYPASS_TIMEOUT_US) {
+            honda_pt_steer_pending = false;
+          }
+        }
+      } else if (honda_pt_steer_pending) {
+        honda_pt_steer_radar_cnt = radar_cnt;
         honda_pt_steer_fire_ts = now + HONDA_PT_STEER_BYPASS_DELAY_US;
         honda_pt_steer_armed = true;
       } else {
         honda_pt_steer_armed = false;
       }
     }
-    if (honda_pt_steer_armed && (get_ts_elapsed(now, honda_pt_steer_fire_ts) < 0x80000000U)) {
+    if (!immediate && honda_pt_steer_armed && (get_ts_elapsed(now, honda_pt_steer_fire_ts) < 0x80000000U)) {
       honda_pt_steer_armed = false;
       uint32_t age_us = get_ts_elapsed(now, honda_pt_steer_ts);
       if (honda_pt_steer_pending && (safety.controls_allowed || safety.controls_allowed_lateral) &&
           (age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US)) {
         CANPacket_t out = honda_pt_steer_buf;
-        // Most BOSCH_ALT_RADAR cars want the counter the radar is about to use (radar+1); the TLX 2G EPS
-        // only accepts our frame when it carries the radar's own counter (offset 0).
-        uint8_t cnt_offset = ((safety_setup.current_safety_param & HONDA_PT_STEER_BYPASS_SAME_COUNTER_PARAM) != 0U) ? 0U : 1U;
-        uint8_t next_cnt = (honda_pt_steer_radar_cnt + cnt_offset) & 0x3U;
+        uint8_t next_cnt = (uint8_t)((honda_pt_steer_radar_cnt + 1U) & 0x3U);
         out.data[4] = (uint8_t)(next_cnt << 4U);
         // Recompute 4-bit Honda checksum for 0xE4 (len 5)
         uint8_t sum = 0xEU + 0x4U;
@@ -210,6 +239,7 @@ static void honda_pt_steer_bypass_rx(const CANPacket_t *to_push) {
         can_set_checksum(&out);
         tx_buffer_overflow += can_push(can_queues[1], &out) ? 0U : 1U;
         process_can(CAN_NUM_FROM_BUS_NUM(1));
+        honda_pt_steer_pending = false;
       } else {
         honda_pt_steer_pending = false;
       }
@@ -233,6 +263,7 @@ void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook) {
         honda_pt_steer_buf = *to_push;
         honda_pt_steer_ts = microsecond_timer_get();
         honda_pt_steer_pending = true;
+        honda_pt_steer_obs_cnt = 0xFFU;
       } else {
         honda_pt_steer_pending = false;
         honda_pt_steer_armed = false;

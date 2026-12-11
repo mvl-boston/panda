@@ -211,6 +211,8 @@ static void honda_pt_steer_bypass_rx(const CANPacket_t *to_push) {
             honda_pt_steer_bypass_send_pt(radar_cnt);
           } else if (age_us >= HONDA_PT_STEER_BYPASS_TIMEOUT_US) {
             honda_pt_steer_pending = false;
+          } else {
+            // wait for next radar RX (dedupe, controls off, or frame still fresh)
           }
         }
       } else if (honda_pt_steer_pending) {

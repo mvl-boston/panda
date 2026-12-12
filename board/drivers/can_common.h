@@ -190,7 +190,6 @@ static void honda_pt_steer_bypass_send_pt(uint8_t radar_cnt) {
   can_set_checksum(&out);
   tx_buffer_overflow += can_push(can_queues[1], &out) ? 0U : 1U;
   process_can(CAN_NUM_FROM_BUS_NUM(1));
-  honda_pt_steer_pending = false;
 }
 
 static void honda_pt_steer_bypass_rx(const CANPacket_t *to_push) {
@@ -265,10 +264,10 @@ void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook) {
         honda_pt_steer_buf = *to_push;
         honda_pt_steer_ts = microsecond_timer_get();
         honda_pt_steer_pending = true;
-        honda_pt_steer_obs_cnt = 0xFFU;
       } else {
         honda_pt_steer_pending = false;
         honda_pt_steer_armed = false;
+        honda_pt_steer_obs_cnt = 0xFFU;
       }
       EXIT_CRITICAL();
       enqueue_tx = false;

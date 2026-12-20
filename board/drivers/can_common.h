@@ -240,7 +240,7 @@ static void honda_pt_steer_bypass_rx(const CANPacket_t *to_push) {
         can_set_checksum(&out);
         tx_buffer_overflow += can_push(can_queues[1], &out) ? 0U : 1U;
         process_can(CAN_NUM_FROM_BUS_NUM(1));
-        honda_pt_steer_pending = false;
+        // Delayed path (Odyssey/RDX/MDX): keep pending so each RAD1 re-arms 5 ms echo (d5d9320 behavior).
       } else {
         honda_pt_steer_pending = false;
       }

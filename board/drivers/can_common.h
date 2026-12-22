@@ -172,13 +172,15 @@ bool can_check_checksum(CANPacket_t *packet) {
 #define HONDA_PT_STEER_BYPASS_BUS0_DELAY_US 500U
 
 static uint32_t honda_pt_steer_bypass_delay_us(uint16_t param) {
+  uint32_t delay_us;
   if ((param & HONDA_PT_STEER_BYPASS_DELAY_8MS_PARAM) != 0U) {
-    return HONDA_PT_STEER_BYPASS_DELAY_8MS_US;
+    delay_us = HONDA_PT_STEER_BYPASS_DELAY_8MS_US;
+  } else if ((param & HONDA_PT_STEER_BYPASS_IMMEDIATE_TX_PARAM) != 0U) {
+    delay_us = 0U;
+  } else {
+    delay_us = HONDA_PT_STEER_BYPASS_DELAY_US;
   }
-  if ((param & HONDA_PT_STEER_BYPASS_IMMEDIATE_TX_PARAM) != 0U) {
-    return 0U;
-  }
-  return HONDA_PT_STEER_BYPASS_DELAY_US;
+  return delay_us;
 }
 
 static CANPacket_t honda_pt_steer_buf;

@@ -163,8 +163,8 @@ bool can_check_checksum(CANPacket_t *packet) {
 // Immediate PT TX on radar RX (TLX legacy / HondaSafetyFlags BOSCH_RADAR_LONG_RACE 1024)
 #define HONDA_PT_STEER_BYPASS_IMMEDIATE_TX_PARAM 1024U
 #define HONDA_BOSCH_RADAR_LONG_RACE_PARAM HONDA_PT_STEER_BYPASS_IMMEDIATE_TX_PARAM
-#define HONDA_PARAM_RADARLESS 8U
-#define HONDA_PARAM_BOSCH_CANFD 16U
+#define HONDA_PT_SAFETY_FLAG_RADARLESS 8U
+#define HONDA_PT_SAFETY_FLAG_BOSCH_CANFD 16U
 #define HONDA_ADDR_ACC_CONTROL 0x1DFU
 #define HONDA_ADDR_ACC_HUD 0x30CU
 #define HONDA_ADDR_LKAS_HUD 0x33DU
@@ -213,24 +213,27 @@ static bool honda_pt_radar_long_race_enabled(void) {
 }
 
 static uint8_t honda_bosch_pt_bus(void) {
+  uint8_t bus = 1U;
   const uint16_t param = safety_setup.current_safety_param;
-  if ((param & HONDA_PARAM_RADARLESS) != 0U) {
-    return 0U;
+  if (((param & HONDA_PT_SAFETY_FLAG_RADARLESS) != 0U) ||
+      ((param & HONDA_PT_SAFETY_FLAG_BOSCH_CANFD) != 0U)) {
+    bus = 0U;
+  } else {
+    bus = 1U;
   }
-  if ((param & HONDA_PARAM_BOSCH_CANFD) != 0U) {
-    return 0U;
-  }
-  return 1U;
+  return bus;
 }
 
 static uint8_t honda_pt_steer_bypass_bus(void) {
+  uint8_t bus = 1U;
   if (honda_pt_steer_bypass_bus0()) {
-    return 0U;
+    bus = 0U;
+  } else if (honda_pt_radar_long_race_enabled() || honda_pt_steer_bypass_enabled()) {
+    bus = honda_bosch_pt_bus();
+  } else {
+    bus = 1U;
   }
-  if (honda_pt_radar_long_race_enabled() || honda_pt_steer_bypass_enabled()) {
-    return honda_bosch_pt_bus();
-  }
-  return 1U;
+  return bus;
 }
 
 typedef struct {
@@ -323,7 +326,7 @@ static bool honda_pt_race_rx_match(const CANPacket_t *to_push) {
                ((len == 5U) || (len == 8U))) {
       match = true;
     } else if ((to_push->bus == 0U) && (to_push->addr == HONDA_ADDR_RADAR_LEAD) && (len == 8U) &&
-               ((safety_setup.current_safety_param & HONDA_PARAM_BOSCH_CANFD) != 0U)) {
+               ((safety_setup.current_safety_param & HONDA_PT_SAFETY_FLAG_BOSCH_CANFD) != 0U)) {
       match = true;
     } else {
       match = false;
@@ -366,7 +369,7 @@ static bool honda_pt_race_tx_intercept(const CANPacket_t *to_push, uint8_t bus_n
                ((len == 5U) || (len == 8U))) {
       intercept = true;
     } else if ((bus_number == 0U) && (to_push->addr == HONDA_ADDR_RADAR_LEAD) && (len == 8U) &&
-               ((safety_setup.current_safety_param & HONDA_PARAM_BOSCH_CANFD) != 0U)) {
+               ((safety_setup.current_safety_param & HONDA_PT_SAFETY_FLAG_BOSCH_CANFD) != 0U)) {
       intercept = true;
     } else {
       intercept = false;

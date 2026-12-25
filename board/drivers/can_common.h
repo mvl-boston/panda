@@ -158,7 +158,7 @@ bool can_check_checksum(CANPacket_t *packet) {
   return (calculate_checksum((uint8_t *) packet, CANPACKET_HEAD_SIZE + GET_LEN(packet)) == 0U);
 }
 
-#define HONDA_PT_STEER_BYPASS_PARAM 256U
+#define HONDA_PT_STEER_BYPASS_PARAM 512U
 #define HONDA_PT_STEER_BYPASS_TIMEOUT_US 25000U
 #define HONDA_PT_STEER_BYPASS_DELAY_US 5000U
 

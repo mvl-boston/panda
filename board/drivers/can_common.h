@@ -159,13 +159,13 @@ bool can_check_checksum(CANPacket_t *packet) {
   return (calculate_checksum((uint8_t *) packet, CANPACKET_HEAD_SIZE + GET_LEN(packet)) == 0U);
 }
 
-#define HONDA_PT_STEER_BYPASS_PARAM 256U
+#define HONDA_PT_STEER_BYPASS_PARAM 512U
 // Legacy ACURA_TLX_2G: immediate bus-1 0xE4 TX on radar counter (superseded by DELAY_8MS for TLX 2G)
-#define HONDA_PT_STEER_BYPASS_IMMEDIATE_TX_PARAM 512U
+#define HONDA_PT_STEER_BYPASS_IMMEDIATE_TX_PARAM 1024U
 // ACURA_TLX_2G: Odyssey-style delayed bus-1 TX, 8 ms after each radar 0xE4 RX (HondaSafetyFlags 2048)
-#define HONDA_PT_STEER_BYPASS_DELAY_8MS_PARAM 2048U
+#define HONDA_PT_STEER_BYPASS_DELAY_8MS_PARAM 4096U
 // RadarVision stock ACC: buffer/TX on bus 0, 500 µs after RVU 0xE4 RX
-#define HONDA_PT_STEER_BYPASS_BUS0_PARAM 1024U
+#define HONDA_PT_STEER_BYPASS_BUS0_PARAM 2048U
 #define HONDA_PT_STEER_BYPASS_TIMEOUT_US 25000U
 #define HONDA_PT_STEER_BYPASS_DELAY_US 5000U
 #define HONDA_PT_STEER_BYPASS_DELAY_8MS_US 8000U

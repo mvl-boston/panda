@@ -160,8 +160,16 @@ bool can_check_checksum(CANPacket_t *packet) {
 }
 
 #define HONDA_PT_STEER_BYPASS_PARAM 512U
-// Legacy ACURA_TLX_2G: immediate bus-1 0xE4 TX on radar counter (superseded by DELAY_8MS for TLX 2G)
+// Immediate PT TX on radar RX (TLX legacy / HondaSafetyFlags BOSCH_RADAR_LONG_RACE 1024)
 #define HONDA_PT_STEER_BYPASS_IMMEDIATE_TX_PARAM 1024U
+#define HONDA_BOSCH_RADAR_LONG_RACE_PARAM HONDA_PT_STEER_BYPASS_IMMEDIATE_TX_PARAM
+#define HONDA_PARAM_RADARLESS 8U
+#define HONDA_PARAM_BOSCH_CANFD 16U
+#define HONDA_ADDR_ACC_CONTROL 0x1DFU
+#define HONDA_ADDR_ACC_HUD 0x30CU
+#define HONDA_ADDR_LKAS_HUD 0x33DU
+#define HONDA_ADDR_RADAR_LEAD 0xF31AA5CU
+#define HONDA_PT_RACE_MAX_SLOTS 5U
 // ACURA_TLX_2G: Odyssey-style delayed bus-1 TX, 8 ms after each radar 0xE4 RX (HondaSafetyFlags 2048)
 #define HONDA_PT_STEER_BYPASS_DELAY_8MS_PARAM 4096U
 // RadarVision stock ACC: buffer/TX on bus 0, 500 µs after RVU 0xE4 RX
@@ -199,6 +207,174 @@ static bool honda_pt_steer_bypass_bus0(void) {
          ((safety_setup.current_safety_param & HONDA_PT_STEER_BYPASS_BUS0_PARAM) != 0U);
 }
 
+static bool honda_pt_radar_long_race_enabled(void) {
+  return (safety_setup.current_safety_mode == SAFETY_HONDA_BOSCH) &&
+         ((safety_setup.current_safety_param & HONDA_BOSCH_RADAR_LONG_RACE_PARAM) != 0U);
+}
+
+static uint8_t honda_bosch_pt_bus(void) {
+  const uint16_t param = safety_setup.current_safety_param;
+  if ((param & HONDA_PARAM_RADARLESS) != 0U) {
+    return 0U;
+  }
+  if ((param & HONDA_PARAM_BOSCH_CANFD) != 0U) {
+    return 0U;
+  }
+  return 1U;
+}
+
+static uint8_t honda_pt_steer_bypass_bus(void) {
+  if (honda_pt_steer_bypass_bus0()) {
+    return 0U;
+  }
+  if (honda_pt_radar_long_race_enabled() || honda_pt_steer_bypass_enabled()) {
+    return honda_bosch_pt_bus();
+  }
+  return 1U;
+}
+
+typedef struct {
+  uint32_t addr;
+  uint8_t bus;
+  uint8_t len;
+  bool active;
+  CANPacket_t buf;
+  uint32_t ts;
+  bool pending;
+  uint8_t obs_cnt;
+} honda_pt_race_slot_t;
+
+static honda_pt_race_slot_t honda_pt_race_slots[HONDA_PT_RACE_MAX_SLOTS];
+
+static honda_pt_race_slot_t *honda_pt_race_find(uint32_t addr, uint8_t bus, uint8_t len) {
+  honda_pt_race_slot_t *found = NULL;
+  for (uint32_t i = 0U; i < HONDA_PT_RACE_MAX_SLOTS; i++) {
+    honda_pt_race_slot_t *slot = &honda_pt_race_slots[i];
+    if (slot->active && (slot->addr == addr) && (slot->bus == bus) && (slot->len == len)) {
+      found = slot;
+    }
+  }
+  return found;
+}
+
+static honda_pt_race_slot_t *honda_pt_race_alloc(uint32_t addr, uint8_t bus, uint8_t len) {
+  honda_pt_race_slot_t *slot = honda_pt_race_find(addr, bus, len);
+  if (slot == NULL) {
+    for (uint32_t i = 0U; i < HONDA_PT_RACE_MAX_SLOTS; i++) {
+      if (!honda_pt_race_slots[i].active) {
+        slot = &honda_pt_race_slots[i];
+        slot->addr = addr;
+        slot->bus = bus;
+        slot->len = len;
+        slot->obs_cnt = 0xFFU;
+        slot->active = true;
+        break;
+      }
+    }
+  }
+  return slot;
+}
+
+static uint8_t honda_pt_honda_checksum(const CANPacket_t *msg) {
+  const uint32_t len = GET_LEN(msg);
+  unsigned int addr = msg->addr;
+  uint8_t checksum = 0U;
+  while (addr > 0U) {
+    checksum += (uint8_t)(addr & 0xFU);
+    addr >>= 4;
+  }
+  for (uint32_t j = 0U; j < len; j++) {
+    const uint8_t byte = msg->data[j];
+    checksum += (uint8_t)(byte & 0xFU) + (uint8_t)(byte >> 4U);
+    if (j == (len - 1U)) {
+      checksum -= (uint8_t)(byte & 0xFU);
+    }
+  }
+  return (uint8_t)((8U - checksum) & 0xFU);
+}
+
+static uint8_t honda_pt_radar_counter(const CANPacket_t *msg) {
+  const uint32_t len = GET_LEN(msg);
+  return (uint8_t)((msg->data[len - 1U] >> 4U) & 0x3U);
+}
+
+static void honda_pt_race_send_slot(honda_pt_race_slot_t *slot, uint8_t radar_cnt) {
+  CANPacket_t out = slot->buf;
+  const uint8_t next_cnt = (uint8_t)((radar_cnt + 1U) & 0x3U);
+  const uint8_t last_idx = slot->len - 1U;
+  out.data[last_idx] = (uint8_t)((out.data[last_idx] & 0xC0U) | (next_cnt << 4U));
+  out.data[last_idx] = (uint8_t)((out.data[last_idx] & 0xF0U) | honda_pt_honda_checksum(&out));
+  can_set_checksum(&out);
+  tx_buffer_overflow += can_push(can_queues[slot->bus], &out) ? 0U : 1U;
+  process_can(CAN_NUM_FROM_BUS_NUM(slot->bus));
+}
+
+static bool honda_pt_race_rx_match(const CANPacket_t *to_push) {
+  bool match = false;
+  if (!honda_pt_radar_long_race_enabled()) {
+    match = false;
+  } else {
+    const uint8_t pt_bus = honda_bosch_pt_bus();
+    const uint8_t len = (uint8_t)GET_LEN(to_push);
+    if ((to_push->bus == pt_bus) && (len == 8U) &&
+        ((to_push->addr == HONDA_ADDR_ACC_CONTROL) || (to_push->addr == HONDA_ADDR_ACC_HUD))) {
+      match = true;
+    } else if ((to_push->bus == pt_bus) && (to_push->addr == HONDA_ADDR_LKAS_HUD) &&
+               ((len == 5U) || (len == 8U))) {
+      match = true;
+    } else if ((to_push->bus == 0U) && (to_push->addr == HONDA_ADDR_RADAR_LEAD) && (len == 8U) &&
+               ((safety_setup.current_safety_param & HONDA_PARAM_BOSCH_CANFD) != 0U)) {
+      match = true;
+    } else {
+      match = false;
+    }
+  }
+  return match;
+}
+
+static void honda_pt_radar_long_race_rx(const CANPacket_t *to_push) {
+  if (honda_pt_race_rx_match(to_push)) {
+    honda_pt_race_slot_t *slot = honda_pt_race_find(to_push->addr, to_push->bus, (uint8_t)GET_LEN(to_push));
+    if (slot != NULL) {
+      const uint32_t now = microsecond_timer_get();
+      const uint8_t radar_cnt = honda_pt_radar_counter(to_push);
+      if (slot->pending) {
+        const uint32_t age_us = get_ts_elapsed(now, slot->ts);
+        if (safety.controls_allowed && (age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US) &&
+            (radar_cnt != slot->obs_cnt)) {
+          slot->obs_cnt = radar_cnt;
+          honda_pt_race_send_slot(slot, radar_cnt);
+        } else if (age_us >= HONDA_PT_STEER_BYPASS_TIMEOUT_US) {
+          slot->pending = false;
+        } else {
+          // wait for next radar RX
+        }
+      }
+    }
+  }
+}
+
+static bool honda_pt_race_tx_intercept(const CANPacket_t *to_push, uint8_t bus_number) {
+  bool intercept = false;
+  if (honda_pt_radar_long_race_enabled()) {
+    const uint8_t pt_bus = honda_bosch_pt_bus();
+    const uint8_t len = (uint8_t)GET_LEN(to_push);
+    if ((bus_number == pt_bus) && (len == 8U) &&
+        ((to_push->addr == HONDA_ADDR_ACC_CONTROL) || (to_push->addr == HONDA_ADDR_ACC_HUD))) {
+      intercept = true;
+    } else if ((bus_number == pt_bus) && (to_push->addr == HONDA_ADDR_LKAS_HUD) &&
+               ((len == 5U) || (len == 8U))) {
+      intercept = true;
+    } else if ((bus_number == 0U) && (to_push->addr == HONDA_ADDR_RADAR_LEAD) && (len == 8U) &&
+               ((safety_setup.current_safety_param & HONDA_PARAM_BOSCH_CANFD) != 0U)) {
+      intercept = true;
+    } else {
+      intercept = false;
+    }
+  }
+  return intercept;
+}
+
 static void honda_pt_steer_bypass_send_pt(uint8_t radar_cnt, uint8_t bus_num) {
   CANPacket_t out = honda_pt_steer_buf;
   uint8_t next_cnt = (uint8_t)((radar_cnt + 1U) & 0x3U);
@@ -216,14 +392,16 @@ static void honda_pt_steer_bypass_send_pt(uint8_t radar_cnt, uint8_t bus_num) {
 }
 
 static void honda_pt_steer_bypass_rx(const CANPacket_t *to_push) {
+  honda_pt_radar_long_race_rx(to_push);
   if (honda_pt_steer_bypass_enabled()) {
     static uint32_t honda_pt_steer_fire_ts = 0U;
     static uint8_t honda_pt_steer_radar_cnt = 0U;
     const bool bus0 = honda_pt_steer_bypass_bus0();
-    const uint8_t steer_bus = bus0 ? 0U : 1U;
+    const uint8_t steer_bus = honda_pt_steer_bypass_bus();
     const uint32_t delay_us = bus0 ? HONDA_PT_STEER_BYPASS_BUS0_DELAY_US :
                                     honda_pt_steer_bypass_delay_us(safety_setup.current_safety_param);
-    bool immediate = !bus0 && ((safety_setup.current_safety_param & HONDA_PT_STEER_BYPASS_IMMEDIATE_TX_PARAM) != 0U);
+    const bool immediate_param = (safety_setup.current_safety_param & HONDA_PT_STEER_BYPASS_IMMEDIATE_TX_PARAM) != 0U;
+    bool immediate = immediate_param && (!bus0 || honda_pt_radar_long_race_enabled());
     uint32_t now = microsecond_timer_get();
     if ((to_push->bus == steer_bus) && (to_push->addr == 0xE4U) && (GET_LEN(to_push) == 5U)) {
       uint8_t radar_cnt = (to_push->data[4] >> 4U) & 0x3U;
@@ -284,7 +462,7 @@ void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook) {
   }
   if (tx_allowed) {
     bool enqueue_tx = true;
-    const uint8_t steer_bypass_bus = honda_pt_steer_bypass_bus0() ? 0U : 1U;
+    const uint8_t steer_bypass_bus = honda_pt_steer_bypass_bus();
     if (!skip_tx_hook && honda_pt_steer_bypass_enabled() &&
         (bus_number == steer_bypass_bus) && (to_push->addr == 0xE4U) && (GET_LEN(to_push) == 5U)) {
       ENTER_CRITICAL();
@@ -296,6 +474,17 @@ void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook) {
         honda_pt_steer_pending = false;
         honda_pt_steer_armed = false;
         honda_pt_steer_obs_cnt = 0xFFU;
+      }
+      EXIT_CRITICAL();
+      enqueue_tx = false;
+    }
+    if (!skip_tx_hook && enqueue_tx && honda_pt_race_tx_intercept(to_push, bus_number)) {
+      ENTER_CRITICAL();
+      honda_pt_race_slot_t *slot = honda_pt_race_alloc(to_push->addr, bus_number, (uint8_t)GET_LEN(to_push));
+      if (slot != NULL) {
+        slot->buf = *to_push;
+        slot->ts = microsecond_timer_get();
+        slot->pending = true;
       }
       EXIT_CRITICAL();
       enqueue_tx = false;

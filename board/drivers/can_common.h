@@ -404,13 +404,17 @@ static void honda_pt_radar_long_race_rx(const CANPacket_t *to_push) {
       const uint8_t radar_cnt = honda_pt_radar_counter(to_push);
       if (slot->pending) {
         const uint32_t age_us = get_ts_elapsed(now, slot->ts);
-        if (age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US) {
+        if (safety.controls_allowed && (age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US) &&
+            (radar_cnt != slot->obs_cnt)) {
+          slot->obs_cnt = radar_cnt;
           slot->race_radar_cnt = radar_cnt;
           slot->fire_ts = now + honda_pt_race_lead_delay_us(to_push->addr);
           slot->armed = true;
-        } else {
+        } else if (age_us >= HONDA_PT_STEER_BYPASS_TIMEOUT_US) {
           slot->pending = false;
           slot->armed = false;
+        } else {
+          // wait for next radar RX (dedupe or controls off)
         }
       }
     }

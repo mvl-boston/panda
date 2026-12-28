@@ -2,6 +2,7 @@
 
 #include "board/drivers/drivers.h"
 #include "opendbc/safety/ignition.h"
+#include "opendbc/safety/safety.h"
 
 uint32_t safety_tx_blocked = 0;
 uint32_t safety_rx_invalid = 0;
@@ -170,8 +171,8 @@ static uint8_t honda_pt_steer_radar_cnt = 0U;
 static bool honda_pt_steer_armed = false;
 
 static bool honda_pt_steer_bypass_enabled(void) {
-  return (current_safety_mode == SAFETY_HONDA_BOSCH) &&
-         ((current_safety_param & HONDA_PT_STEER_BYPASS_PARAM) != 0U);
+  return (safety_setup.current_safety_mode == SAFETY_HONDA_BOSCH) &&
+         ((safety_setup.current_safety_param & HONDA_PT_STEER_BYPASS_PARAM) != 0U);
 }
 
 static void honda_pt_steer_bypass_rx(const CANPacket_t *to_push) {
@@ -191,7 +192,7 @@ static void honda_pt_steer_bypass_rx(const CANPacket_t *to_push) {
   if (honda_pt_steer_armed && ((int32_t)(now - honda_pt_steer_fire_ts) >= 0)) {
     honda_pt_steer_armed = false;
     uint32_t age_us = now - honda_pt_steer_ts;
-    if (honda_pt_steer_pending && controls_allowed && (age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US)) {
+    if (honda_pt_steer_pending && safety.controls_allowed && (age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US)) {
       CANPacket_t out = honda_pt_steer_buf;
       uint8_t next_cnt = (honda_pt_steer_radar_cnt + 1U) & 0x3U;
       out.data[4] = (uint8_t)(next_cnt << 4U);

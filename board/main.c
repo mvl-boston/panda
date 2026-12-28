@@ -242,9 +242,6 @@ static void tick_handler(void) {
       mpu_safety_open();
       safety_tick();
       mpu_safety_close();
-      if (safety_redundancy_fault) {
-        fault_occurred(FAULT_SAFETY_REDUNDANCY);
-      }
     }
 
     loop_counter++;

@@ -332,15 +332,37 @@ static void honda_pt_race_stamp_counter(CANPacket_t *out, uint8_t len, uint32_t 
 static uint32_t honda_pt_race_lead_delay_us(uint32_t addr) {
   uint32_t delay_us = HONDA_PT_STEER_BYPASS_DELAY_US;
   if (addr == HONDA_ADDR_ACC_CONTROL) {
-    delay_us = 15000U;
+    delay_us = 15000U;  // 50 Hz ACC -> ~5 ms before stock's next frame
   } else if ((addr == HONDA_ADDR_ACC_HUD) || (addr == HONDA_ADDR_LKAS_HUD)) {
-    delay_us = 95000U;
+    delay_us = 95000U;  // 10 Hz HUD -> ~5 ms before stock's next frame
   } else if (addr == HONDA_ADDR_RADAR_LEAD) {
-    delay_us = 195000U;
+    delay_us = 195000U;  // 5 Hz CAN FD RADAR_LEAD
   } else {
     delay_us = HONDA_PT_STEER_BYPASS_DELAY_US;
   }
   return delay_us;
+}
+
+static bool honda_pt_race_controls_ok(uint32_t addr) {
+  bool ok = safety.controls_allowed;
+  if (addr == HONDA_ADDR_LKAS_HUD) {
+    ok = safety.controls_allowed || safety.controls_allowed_lateral;
+  }
+  return ok;
+}
+
+static void honda_pt_race_buffer_slot(honda_pt_race_slot_t *slot, const CANPacket_t *to_push) {
+  const bool keep_armed = slot->armed;
+  const uint32_t fire_ts_keep = slot->fire_ts;
+  const uint8_t race_cnt_keep = slot->race_radar_cnt;
+  slot->buf = *to_push;
+  slot->ts = microsecond_timer_get();
+  slot->pending = true;
+  if (keep_armed) {
+    slot->armed = true;
+    slot->fire_ts = fire_ts_keep;
+    slot->race_radar_cnt = race_cnt_keep;
+  }
 }
 
 static void honda_pt_race_send_slot(honda_pt_race_slot_t *slot, uint8_t radar_cnt) {
@@ -367,7 +389,7 @@ static void honda_pt_race_service(uint32_t now) {
       if (slot->active && slot->pending && slot->armed) {
         if (get_ts_elapsed(now, slot->fire_ts) < 0x80000000U) {
           const uint32_t age_us = get_ts_elapsed(now, slot->ts);
-          if ((age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US) && safety.controls_allowed) {
+          if ((age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US) && honda_pt_race_controls_ok(slot->addr)) {
             honda_pt_race_send_slot(slot, slot->race_radar_cnt);
           } else if (age_us >= HONDA_PT_STEER_BYPASS_TIMEOUT_US) {
             slot->pending = false;
@@ -415,7 +437,7 @@ static void honda_pt_radar_long_race_rx(const CANPacket_t *to_push) {
                              (radar_cnt == slot->last_wire_cnt);
       if ((!self_echo) && slot->pending) {
         const uint32_t age_us = get_ts_elapsed(now, slot->ts);
-        if (safety.controls_allowed && (age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US) &&
+        if (honda_pt_race_controls_ok(to_push->addr) && (age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US) &&
             (radar_cnt != slot->obs_cnt)) {
           slot->obs_cnt = radar_cnt;
           slot->race_radar_cnt = radar_cnt;
@@ -573,23 +595,13 @@ void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook) {
       const uint8_t slot_bus = honda_pt_race_slot_bus(bus_number);
       honda_pt_race_slot_t *slot = honda_pt_race_alloc(to_push->addr, slot_bus, (uint8_t)GET_LEN(to_push));
       if (slot != NULL) {
-        const bool keep_armed = slot->armed;
-        const uint32_t fire_ts_keep = slot->fire_ts;
-        const uint8_t race_cnt_keep = slot->race_radar_cnt;
-        slot->buf = *to_push;
-        slot->ts = microsecond_timer_get();
-        slot->pending = true;
-        if (keep_armed) {
-          slot->armed = true;
-          slot->fire_ts = fire_ts_keep;
-          slot->race_radar_cnt = race_cnt_keep;
-        }
+        honda_pt_race_buffer_slot(slot, to_push);
       }
       EXIT_CRITICAL();
       enqueue_tx = false;
-      if (honda_pt_radar_long_race_enabled()) {
-        honda_pt_race_service(microsecond_timer_get());
-      }
+    }
+    if (honda_pt_radar_long_race_enabled()) {
+      honda_pt_race_service(microsecond_timer_get());
     }
     if (enqueue_tx && (bus_number < PANDA_CAN_CNT)) {
       // add CAN packet to send queue

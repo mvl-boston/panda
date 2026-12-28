@@ -184,9 +184,7 @@ static void tick_handler(void) {
 
       }
 
-      mpu_safety_open();
       safety_heartbeat_check();
-      mpu_safety_close();
 
       if (!heartbeat_disabled) {
         // if the heartbeat has been gone for a while, go to SILENT safety mode and enter power save
@@ -205,9 +203,7 @@ static void tick_handler(void) {
             heartbeat_lost = true;
           }
 
-          mpu_safety_open();
           safety_heartbeat(false);
-          mpu_safety_close();
 
           if (safety_setup.current_safety_mode != SAFETY_SILENT) {
             set_safety_mode(SAFETY_SILENT, 0U);
@@ -239,9 +235,7 @@ static void tick_handler(void) {
       ignition_can_cnt += 1U;
 
       // synchronous safety check
-      mpu_safety_open();
       safety_tick();
-      mpu_safety_close();
     }
 
     loop_counter++;

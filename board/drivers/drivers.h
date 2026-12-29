@@ -71,6 +71,8 @@ bool can_tx_check_min_slots_free(uint32_t min);
 void can_set_checksum(CANPacket_t *packet);
 bool can_check_checksum(CANPacket_t *packet);
 void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook);
+bool honda_pt_race_tx_pop(uint8_t bus_number, CANPacket_t *out);
+bool honda_pt_raced_tx(uint32_t addr, uint8_t bus_number);
 bool is_speed_valid(uint32_t speed, const uint32_t *all_speeds, uint8_t len);
 
 // ******************** clock_source ********************
@@ -105,6 +107,8 @@ typedef struct {
 extern FDCAN_GlobalTypeDef *cans[PANDA_CAN_CNT];
 
 #define CAN_ACK_ERROR 3U
+#define CAN_BIT1_ERROR 4U
+#define CAN_BIT0_ERROR 5U
 
 void can_clear_send(FDCAN_GlobalTypeDef *FDCANx, uint8_t can_number);
 void update_can_health_pkt(uint8_t can_number, uint32_t ir_reg);

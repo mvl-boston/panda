@@ -34,7 +34,14 @@ void can_clear_send(FDCAN_GlobalTypeDef *FDCANx, uint8_t can_number) {
   }
 }
 
+// health requests (10 Hz) that found the bus off since it was last seen on
+#define CAN_BUS_OFF_RETRY_POLLS 5U
+
+// the frame in the TX mailbox is one the stock radar also transmits (see honda_pt_race_tx_pop)
+static bool can_tx_raced[PANDA_CAN_CNT] = {false, false, false};
+
 void update_can_health_pkt(uint8_t can_number, uint32_t ir_reg) {
+  static uint8_t can_bus_off_polls[PANDA_CAN_CNT] = {0U, 0U, 0U};
   uint8_t can_irq_number[PANDA_CAN_CNT][2] = {
     { FDCAN1_IT0_IRQn, FDCAN1_IT1_IRQn },
     { FDCAN2_IT0_IRQn, FDCAN2_IT1_IRQn },
@@ -77,10 +84,26 @@ void update_can_health_pkt(uint8_t can_number, uint32_t ir_reg) {
     // Cases:
     // 1. while multiplexing between buses 1 and 3 we are getting ACK errors that overwhelm CAN core, by resetting it recovers faster
     // 2. H7 gets stuck in bus off recovery state indefinitely
+    // 3. a raced frame hit a bit error while transmitting: it started together with the stock frame of the same ID.
+    //    Both nodes would retransmit into each other until bus off, so drop ours and let the stock frame through
+    const bool bit_error = (can_health[can_number].last_error == CAN_BIT1_ERROR) || (can_health[can_number].last_error == CAN_BIT0_ERROR) ||
+                           (can_health[can_number].last_data_error == CAN_BIT1_ERROR) || (can_health[can_number].last_data_error == CAN_BIT0_ERROR);
+    const bool raced_collision = can_tx_raced[can_number] && bit_error && (FDCANx->TXBRP != 0U);
     if ((((can_health[can_number].last_error == CAN_ACK_ERROR) || (can_health[can_number].last_data_error == CAN_ACK_ERROR)) && (can_health[can_number].transmit_error_cnt > 127U)) ||
-     ((ir_reg & FDCAN_IR_BO) != 0U)) {
+     ((ir_reg & FDCAN_IR_BO) != 0U) || raced_collision) {
       can_clear_send(FDCANx, can_number);
     }
+  } else if (can_health[can_number].bus_off != 0U) {
+    // The bus off interrupt fires once. If its core reset was skipped by the rate limit in can_clear_send,
+    // nothing else restarts the core and the bus stays off for good, so retry from the periodic health
+    // request once the bus has stayed off for longer than a recovery takes.
+    can_bus_off_polls[can_number] += 1U;
+    if (can_bus_off_polls[can_number] >= CAN_BUS_OFF_RETRY_POLLS) {
+      can_bus_off_polls[can_number] = 0U;
+      can_clear_send(FDCANx, can_number);
+    }
+  } else {
+    can_bus_off_polls[can_number] = 0U;
   }
 }
 
@@ -97,9 +120,10 @@ void process_can(uint8_t can_number) {
 
     if ((FDCANx->TXFQS & FDCAN_TXFQS_TFQF) == 0U) {
       CANPacket_t to_send;
-      if (can_pop(can_queues[bus_number], &to_send)) {
+      if (honda_pt_race_tx_pop(bus_number, &to_send) || can_pop(can_queues[bus_number], &to_send)) {
         if (can_check_checksum(&to_send)) {
           can_health[can_number].total_tx_cnt += 1U;
+          can_tx_raced[can_number] = honda_pt_raced_tx(to_send.addr, bus_number);
 
           uint32_t TxFIFOSA = FDCAN_START_ADDRESS + (can_number * FDCAN_OFFSET) + (FDCAN_RX_FIFO_0_EL_CNT * FDCAN_RX_FIFO_0_EL_SIZE);
           // get the index of the next TX FIFO element (0 to FDCAN_TX_FIFO_EL_CNT - 1)

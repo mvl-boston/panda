@@ -250,6 +250,7 @@ typedef struct {
   uint32_t fire_ts;
   uint8_t last_wire_cnt;
   uint32_t last_fire_us;
+  uint32_t last_arm_us;
 } honda_pt_race_slot_t;
 
 #define HONDA_PT_RACE_SELF_ECHO_SUPPRESS_US 3000U
@@ -279,6 +280,7 @@ static honda_pt_race_slot_t *honda_pt_race_alloc(uint32_t addr, uint8_t bus, uin
         slot->obs_cnt = 0xFFU;
         slot->last_wire_cnt = 0xFFU;
         slot->last_fire_us = 0U;
+        slot->last_arm_us = 0U;
         slot->active = true;
         break;
       }
@@ -403,6 +405,37 @@ static void honda_pt_race_service(uint32_t now) {
   }
 }
 
+static uint32_t honda_pt_race_min_arm_us(uint32_t addr) {
+  uint32_t min_us = 18000U;
+  if (addr == HONDA_ADDR_ACC_CONTROL) {
+    min_us = 18000U;  // 50 Hz ACC on classic PT (dual stock copies share the counter)
+  } else if (addr == HONDA_ADDR_ACC_HUD) {
+    min_us = 90000U;  // 10 Hz HUD
+  } else {
+    min_us = 18000U;
+  }
+  return min_us;
+}
+
+static bool honda_pt_race_should_arm(const honda_pt_race_slot_t *slot, uint32_t addr, uint8_t radar_cnt, uint32_t now) {
+  bool arm = false;
+  const bool canfd = ((safety_setup.current_safety_param & HONDA_PT_SAFETY_FLAG_BOSCH_CANFD) != 0U);
+  if (!canfd && ((addr == HONDA_ADDR_ACC_CONTROL) || (addr == HONDA_ADDR_ACC_HUD))) {
+  // Classic Bosch: ACC_CONTROL exists only on PT; multiple RX copies share a counter and
+  // obs_cnt dedupe halves the race (~40 ms TX). Rate-limit arms to one per stock period.
+    if (slot->last_arm_us == 0U) {
+      arm = true;
+    } else {
+      arm = (get_ts_elapsed(now, slot->last_arm_us) >= honda_pt_race_min_arm_us(addr));
+    }
+  } else if (radar_cnt != slot->obs_cnt) {
+    arm = true;
+  } else {
+    arm = false;
+  }
+  return arm;
+}
+
 static bool honda_pt_race_rx_match(const CANPacket_t *to_push) {
   bool match = false;
   if (!honda_pt_radar_long_race_enabled()) {
@@ -438,9 +471,10 @@ static void honda_pt_radar_long_race_rx(const CANPacket_t *to_push) {
       if ((!self_echo) && slot->pending) {
         const uint32_t age_us = get_ts_elapsed(now, slot->ts);
         if (honda_pt_race_controls_ok(to_push->addr) && (age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US) &&
-            (radar_cnt != slot->obs_cnt)) {
+            honda_pt_race_should_arm(slot, to_push->addr, radar_cnt, now)) {
           slot->obs_cnt = radar_cnt;
           slot->race_radar_cnt = radar_cnt;
+          slot->last_arm_us = now;
           slot->fire_ts = now + honda_pt_race_lead_delay_us(to_push->addr);
           slot->armed = true;
         } else if (age_us >= HONDA_PT_STEER_BYPASS_TIMEOUT_US) {

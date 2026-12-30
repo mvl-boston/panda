@@ -17,6 +17,8 @@ OTHER = 0x123
 BOSCH_LONG = 2
 BOSCH_CANFD = 16
 RADAR_LONG_RACE = 1024
+STEER_BYPASS = 512
+STEERING_CONTROL = 0xE4
 
 MS = 1000
 DELAY = 5 * MS
@@ -36,6 +38,14 @@ def honda_msg(addr, counter, payload=0x00, top_bits=0, length=8):
   dat = bytearray([payload] * length)
   dat[-1] = (top_bits << 6) | (counter << 4)
   dat[-1] |= honda_checksum(addr, dat)
+  return bytes(dat)
+
+
+def steer_msg(counter, payload=0x11):
+  dat = bytearray([payload] * 5)
+  dat[2] = 0x80  # torque active: arm the panda steer-bypass buffer
+  dat[4] = counter << 4
+  dat[4] |= honda_checksum(STEERING_CONTROL, dat)
   return bytes(dat)
 
 
@@ -288,6 +298,23 @@ class TestHondaRadarRaceBosch(HondaRadarRaceBase):
     self.radar(ACC_CONTROL, 1)
     self.tick(DELAY)
     self.assertEqual([f[0] for f in self.wire()], [self.PT_BUS])
+
+  def test_steer_bypass_5ms_after_radar_with_race(self):
+    lpp.set_safety_hooks(CarParams.SafetyModel.hondaBosch, BOSCH_LONG | RADAR_LONG_RACE | STEER_BYPASS)
+    lpp.fake_set_controls_allowed(True, True)
+    self.tick(10 * MS)
+    self.wire()
+    pkt = libpanda_py.make_CANPacket(STEERING_CONTROL, self.PT_BUS, steer_msg(0))
+    lpp.can_send(pkt, self.PT_BUS, False)
+    self.assertEqual(self.wire(), [], "steer must stay buffered until after the radar")
+    lpp.fake_can_rx(libpanda_py.make_CANPacket(STEERING_CONTROL, self.PT_BUS, steer_msg(2, 0xEE)))
+    self.tick(DELAY - 500)
+    self.assertEqual(self.wire(), [], "steer sent on radar RX breaks the 5 ms lead")
+    self.tick(500)
+    frames = self.pt_wire()
+    self.assertEqual(len(frames), 1)
+    self.assertEqual(frames[0][1], STEERING_CONTROL)
+    self.assertEqual((frames[0][2][4] >> 4) & 0x3, 3)
 
 
 class TestHondaRadarRaceCanfd(HondaRadarRaceBase):

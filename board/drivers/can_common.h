@@ -185,7 +185,14 @@ static uint32_t honda_pt_steer_bypass_delay_us(uint16_t param) {
   if ((param & HONDA_PT_STEER_BYPASS_DELAY_8MS_PARAM) != 0U) {
     delay_us = HONDA_PT_STEER_BYPASS_DELAY_8MS_US;
   } else if ((param & HONDA_PT_STEER_BYPASS_IMMEDIATE_TX_PARAM) != 0U) {
-    delay_us = 0U;
+    // BOSCH_RADAR_LONG_RACE reuses the 1024 bit for ACC; on bus 1, steering is still released 5 ms
+    // after each radar 0xE4 RX so openpilot leads the radar's next frame instead of echoing on RX.
+    if ((safety_setup.current_safety_mode == SAFETY_HONDA_BOSCH) &&
+        ((param & HONDA_BOSCH_RADAR_LONG_RACE_PARAM) != 0U)) {
+      delay_us = HONDA_PT_STEER_BYPASS_DELAY_US;
+    } else {
+      delay_us = 0U;
+    }
   } else {
     delay_us = HONDA_PT_STEER_BYPASS_DELAY_US;
   }
@@ -521,7 +528,15 @@ static void honda_pt_steer_bypass_rx(const CANPacket_t *to_push) {
     const uint32_t delay_us = bus0 ? HONDA_PT_STEER_BYPASS_BUS0_DELAY_US :
                                     honda_pt_steer_bypass_delay_us(safety_setup.current_safety_param);
     const bool immediate_param = (safety_setup.current_safety_param & HONDA_PT_STEER_BYPASS_IMMEDIATE_TX_PARAM) != 0U;
-    bool immediate = immediate_param && (!bus0 || honda_pt_radar_long_race_enabled());
+    bool immediate = false;
+    if (immediate_param) {
+      if (honda_pt_radar_long_race_enabled()) {
+        // RadarVision on bus 0 still sends on radar RX; classic Bosch keeps the 5 ms delayed echo.
+        immediate = bus0;
+      } else {
+        immediate = !bus0;
+      }
+    }
     uint32_t now = microsecond_timer_get();
     if ((to_push->bus == steer_bus) && (to_push->addr == 0xE4U) && (GET_LEN(to_push) == 5U)) {
       uint8_t radar_cnt = (to_push->data[4] >> 4U) & 0x3U;
@@ -552,19 +567,8 @@ static void honda_pt_steer_bypass_rx(const CANPacket_t *to_push) {
       uint32_t age_us = get_ts_elapsed(now, honda_pt_steer_ts);
       if (honda_pt_steer_pending && (safety.controls_allowed || safety.controls_allowed_lateral) &&
           (age_us < HONDA_PT_STEER_BYPASS_TIMEOUT_US)) {
-        CANPacket_t out = honda_pt_steer_buf;
-        uint8_t next_cnt = (uint8_t)((honda_pt_steer_radar_cnt + 1U) & 0x3U);
-        out.data[4] = (uint8_t)(next_cnt << 4U);
-        // Recompute 4-bit Honda checksum for 0xE4 (len 5)
-        uint8_t sum = 0xEU + 0x4U;
-        for (uint32_t j = 0U; j < 5U; j++) {
-          uint8_t b = out.data[j];
-          sum += (uint8_t)(b & 0xFU) + (uint8_t)(b >> 4U);
-        }
-        out.data[4] |= (uint8_t)((8U - sum) & 0xFU);
-        can_set_checksum(&out);
-        tx_buffer_overflow += can_push(can_queues[steer_bus], &out) ? 0U : 1U;
-        process_can(CAN_NUM_FROM_BUS_NUM(steer_bus));
+        honda_pt_steer_obs_cnt = honda_pt_steer_radar_cnt;
+        honda_pt_steer_bypass_send_pt(honda_pt_steer_radar_cnt, steer_bus);
         // Delayed path (Odyssey 5 ms / TLX 8 ms): keep pending so each RAD1 re-arms timed echo.
       } else {
         honda_pt_steer_pending = false;

@@ -54,7 +54,7 @@ class CANRing(ctypes.Structure):
 
 libpanda = ctypes.CDLL(libpanda_fn)
 
-for name in ("rx_q", "tx1_q", "tx2_q", "tx3_q"):
+for name in ("rx_q", "tx1_q", "tx2_q", "tx3_q", "wire_q"):
   setattr(libpanda, name, ctypes.POINTER(CANRing).in_dll(libpanda, name))
 
 for name, argtypes, restype in (
@@ -66,10 +66,20 @@ for name, argtypes, restype in (
   ("comms_can_write", [ctypes.c_char_p, ctypes.c_uint32], None),
   ("comms_can_reset", [], None),
   ("can_slots_empty", [ctypes.POINTER(CANRing)], ctypes.c_uint32),
+  ("can_send", [ctypes.POINTER(CANPacket), ctypes.c_uint8, ctypes.c_bool], None),
+  ("process_can", [ctypes.c_uint8], None),
+  ("fake_can_rx", [ctypes.POINTER(CANPacket)], None),
+  ("fake_set_controls_allowed", [ctypes.c_bool, ctypes.c_bool], None),
+  ("fake_set_time", [ctypes.c_uint32], None),
 ):
   func = getattr(libpanda, name)
   func.argtypes = argtypes
   func.restype = restype
+
+
+fake_can_enabled = ctypes.c_bool.in_dll(libpanda, "fake_can_enabled")
+fake_tx_hook_bypass = ctypes.c_bool.in_dll(libpanda, "fake_tx_hook_bypass")
+fake_tx_mailbox_busy = (ctypes.c_bool * 3).in_dll(libpanda, "fake_tx_mailbox_busy")
 
 
 def make_CANPacket(addr: int, bus: int, dat) -> CANPacket:
